@@ -18,6 +18,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Doctest the URL extractor
+        # An explicit `shell: bash` adds -o pipefail. The runner's default shell is
+        # plain `bash -e`, which keeps only tail's exit code, so a failing doctest
+        # would still pass this step.
+        shell: bash
         run: python -m doctest -v .github/scripts/check_links.py | tail -n 1
       - name: Check GitHub-hosted images and links
         run: python .github/scripts/check_links.py README.md
