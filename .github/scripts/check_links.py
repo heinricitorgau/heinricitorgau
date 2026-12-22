@@ -9,6 +9,12 @@ one that does not answer with HTTP 200 after redirects.
 Third-party badges (shields.io, Streamlit, Zenodo) are deliberately left
 out: they rate-limit CI runners and their outages are not ours to fix.
 
+Images this repository serves itself (``.../heinricitorgau/heinricitorgau/
+main/assets/...``) are checked against the checked-out files, not fetched.
+Fetching them would test ``main`` rather than the change under review: a
+pull request that renamed or deleted a banner would pass because ``main``
+still had it, and one that added a banner would fail until it was merged.
+
 Usage: python .github/scripts/check_links.py [README.md]
 """
 import re
@@ -20,6 +26,12 @@ from pathlib import Path
 
 HOSTS = ("https://github.com/", "https://raw.githubusercontent.com/")
 URL = re.compile(r"https://[^\s\"'<>()\]]+")
+# This profile repository's own files on its default branch. GitHub treats
+# owner and repository names case-insensitively, so the match does too.
+SELF = re.compile(
+    r"https://raw\.githubusercontent\.com/heinricitorgau/heinricitorgau/main/(.+)",
+    re.IGNORECASE,
+)
 
 
 def github_urls(text):
@@ -35,6 +47,20 @@ def github_urls(text):
         if url.startswith(HOSTS) and url not in seen:
             seen.append(url)
     return seen
+
+
+def local_path(url):
+    """Repository-relative path ``url`` serves from this repo, else ``None``.
+
+    >>> local_path("https://raw.githubusercontent.com/heinricitorgau/heinricitorgau/main/assets/banner.svg")
+    'assets/banner.svg'
+    >>> local_path("https://raw.githubusercontent.com/HeinricItorgau/Heinricitorgau/main/assets/x.svg")
+    'assets/x.svg'
+    >>> local_path("https://raw.githubusercontent.com/heinricitorgau/Hiv-Drc-Model/main/assets/banner.svg") is None
+    True
+    """
+    match = SELF.fullmatch(url)
+    return match.group(1) if match else None
 
 
 def transient(code):
@@ -70,9 +96,27 @@ def status(url, retry_after=5):
     return code
 
 
+def check(url, root):
+    """200 if ``url`` resolves; for this repo's own files, if the file exists.
+
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     _ = (Path(d) / "here.svg").write_text("<svg/>")
+    ...     base = "https://raw.githubusercontent.com/heinricitorgau/heinricitorgau/main/"
+    ...     [check(base + name, Path(d)) for name in ("here.svg", "gone.svg")]
+    [200, 'missing from this checkout (gone.svg)']
+    """
+    rel = local_path(url)
+    if rel is None:
+        return status(url)
+    return 200 if (root / rel).is_file() else f"missing from this checkout ({rel})"
+
+
 def main(path="README.md"):
-    urls = github_urls(Path(path).read_text(encoding="utf-8"))
-    broken = [(url, code) for url in urls if (code := status(url)) != 200]
+    readme = Path(path)
+    root = readme.resolve().parent
+    urls = github_urls(readme.read_text(encoding="utf-8"))
+    broken = [(url, code) for url in urls if (code := check(url, root)) != 200]
     for url, code in broken:
         print(f"BROKEN {code}  {url}")
     print(f"{len(urls) - len(broken)}/{len(urls)} GitHub URLs in {path} resolve")
