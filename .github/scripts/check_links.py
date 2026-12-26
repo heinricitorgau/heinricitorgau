@@ -14,6 +14,8 @@ main/assets/...``) are checked against the checked-out files, not fetched.
 Fetching them would test ``main`` rather than the change under review: a
 pull request that renamed or deleted a banner would pass because ``main``
 still had it, and one that added a banner would fail until it was merged.
+A local SVG must also parse as XML with an ``<svg>`` root: a truncated or
+mis-edited banner is drawn as the same empty image as a missing one.
 
 Usage: python .github/scripts/check_links.py [README.md]
 """
@@ -22,6 +24,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HOSTS = ("https://github.com/", "https://raw.githubusercontent.com/")
@@ -96,6 +99,27 @@ def status(url, retry_after=5):
     return code
 
 
+def svg_problem(path):
+    """Why the SVG at ``path`` would render blank, or ``None`` if it parses.
+
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     files = {"ok.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    ...              "cut.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect',
+    ...              "html.svg": '<html></html>'}
+    ...     for name, text in files.items():
+    ...         _ = (Path(d) / name).write_text(text)
+    ...     [svg_problem(Path(d) / name) for name in files]  # doctest: +ELLIPSIS
+    [None, 'not well-formed XML (...)', 'root is <html>, not <svg>']
+    """
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as exc:
+        return f"not well-formed XML ({exc})"
+    tag = root.tag.rpartition("}")[2]
+    return None if tag == "svg" else f"root is <{tag}>, not <svg>"
+
+
 def check(url, root):
     """200 if ``url`` resolves; for this repo's own files, if the file exists.
 
@@ -103,13 +127,19 @@ def check(url, root):
     >>> with tempfile.TemporaryDirectory() as d:
     ...     _ = (Path(d) / "here.svg").write_text("<svg/>")
     ...     base = "https://raw.githubusercontent.com/heinricitorgau/heinricitorgau/main/"
-    ...     [check(base + name, Path(d)) for name in ("here.svg", "gone.svg")]
-    [200, 'missing from this checkout (gone.svg)']
+    ...     _ = (Path(d) / "bad.svg").write_text("<svg")
+    ...     [check(base + name, Path(d)) for name in ("here.svg", "gone.svg", "bad.svg")]  # doctest: +ELLIPSIS
+    [200, 'missing from this checkout (gone.svg)', 'bad.svg: not well-formed XML (...)']
     """
     rel = local_path(url)
     if rel is None:
         return status(url)
-    return 200 if (root / rel).is_file() else f"missing from this checkout ({rel})"
+    path = root / rel
+    if not path.is_file():
+        return f"missing from this checkout ({rel})"
+    if path.suffix.lower() == ".svg" and (problem := svg_problem(path)):
+        return f"{rel}: {problem}"
+    return 200
 
 
 def main(path="README.md"):
