@@ -15,7 +15,11 @@ Fetching them would test ``main`` rather than the change under review: a
 pull request that renamed or deleted a banner would pass because ``main``
 still had it, and one that added a banner would fail until it was merged.
 A local SVG must also parse as XML with an ``<svg>`` root: a truncated or
-mis-edited banner is drawn as the same empty image as a missing one.
+mis-edited banner is drawn as the same empty image as a missing one. Every
+``href``/``url()`` reference in it must also name an ``id`` defined in the
+same file. The banners draw each letter as ``<use href="#gN">``, so a glyph
+definition lost in an edit drops letters without any error, and a reference
+to another file is never fetched when GitHub serves the SVG as an image.
 
 Usage: python .github/scripts/check_links.py [README.md]
 """
@@ -117,7 +121,53 @@ def svg_problem(path):
     except ET.ParseError as exc:
         return f"not well-formed XML ({exc})"
     tag = root.tag.rpartition("}")[2]
-    return None if tag == "svg" else f"root is <{tag}>, not <svg>"
+    if tag != "svg":
+        return f"root is <{tag}>, not <svg>"
+    return reference_problem(root)
+
+
+# url(#id) in a presentation attribute or a style; quotes are optional.
+URL_REF = re.compile(r"""url\(\s*['"]?([^'")\s]+)""")
+
+
+def reference_problem(root):
+    r"""First ``href`` or ``url()`` in the tree that will not resolve, else ``None``.
+
+    A reference must point at an ``id`` in the same document. An image-mode
+    SVG cannot load anything else, so an external target is a problem too.
+
+    >>> svg = ('<svg xmlns="http://www.w3.org/2000/svg" '
+    ...        'xmlns:xlink="http://www.w3.org/1999/xlink">'
+    ...        '<defs><path id="g0" d="M0 0"/></defs>{}</svg>')
+    >>> for body in ('<use href="#g0"/>', '<use xlink:href="#g0"/>',
+    ...              '<rect fill="url(#g0)"/>', '<use href="#g9"/>',
+    ...              '<rect style="fill: url(\'#grad\')"/>',
+    ...              '<image href="https://example.com/x.png"/>'):
+    ...     print(reference_problem(ET.fromstring(svg.format(body))))
+    None
+    None
+    None
+    <use> refers to undefined #g9
+    <rect> refers to undefined #grad
+    <image> refers to https://example.com/x.png, which an SVG shown as an image cannot load
+    """
+    ids = {el.get("id") for el in root.iter() if el.get("id") is not None}
+    for el in root.iter():
+        name = el.tag.rpartition("}")[2]
+        targets = []
+        for attr, value in el.attrib.items():
+            if attr.rpartition("}")[2] == "href":
+                targets.append(value.strip())
+            targets.extend(URL_REF.findall(value))
+        for target in targets:
+            if not target.startswith("#"):
+                if target.startswith("data:"):
+                    continue
+                return (f"<{name}> refers to {target}, "
+                        "which an SVG shown as an image cannot load")
+            if target[1:] not in ids:
+                return f"<{name}> refers to undefined {target}"
+    return None
 
 
 def check(url, root):
